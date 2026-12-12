@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.0
+
+- `computeParallelCancellable`: bounded batch helper that cancels unfinished calls after a failure (ADR-042).
+
 ## 1.3.1
 
 - Version aligned with the 1.3.1 release; no API change in this package.

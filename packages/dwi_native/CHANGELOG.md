@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.0
+
+- Native calls obey `maxWorkers`, `maxQueuedTasks` and `queueTimeout`; a call beyond `maxWorkers` waits in a queue (ADR-038). This is a behaviour change: the default now limits native fan-out to 4.
+- Results return through `Isolate.exit` instead of a copy (ADR-039).
+
 ## 1.3.1
 
 - Version aligned with the 1.3.1 release; no API change in this package.

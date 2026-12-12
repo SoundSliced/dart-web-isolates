@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.0
+
+- `DwiMetrics` gains optional `p50CallTime` and `p99CallTime` (ADR-041). Existing constructor arguments are unchanged.
+
 ## 1.3.1
 
 - Version aligned with the 1.3.1 release; no API change in this package.

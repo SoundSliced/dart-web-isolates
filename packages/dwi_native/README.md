@@ -10,6 +10,11 @@ for platform selection. To use the backend directly add `dwi_native` and
 The [dwi](https://pub.dev/packages/dwi) guide covers channels, cancellation,
 stop events, restart and draining through the app-facing API.
 
+Each `run` call uses its own isolate, and at most `DwiConfig.maxWorkers` calls
+run at once (default 4). Calls beyond that wait in a first-come queue, bounded
+by `maxQueuedTasks` and `queueTimeout` (ADR-038). Dedicated `spawnHandle()`
+workers are separate isolates and are not counted against that limit.
+
 ## Basic example
 
 Runs one task on a Dart isolate through the native backend, then prints the

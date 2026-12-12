@@ -5,6 +5,28 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-11
+
+Native concurrency bounds, faster native results, and small helpers (ADR-038 to ADR-042).
+
+### Changed (behaviour)
+
+- **Native `Dwi.run` honours `maxWorkers`, `maxQueuedTasks` and `queueTimeout`.** Calls beyond
+  `maxWorkers` (default 4) wait in a first-come queue instead of starting unbounded isolates
+  (ADR-038). Raise `DwiConfig.maxWorkers` to keep the previous fan-out.
+- Native task results return through `Isolate.exit`, which avoids a copy of the result (ADR-039).
+  Measured: 64 MB result median 72.2 ms → 59.2 ms (7 runs, Dart 3.14.0, macOS arm64).
+
+### Added
+
+- `Dwi.recommendedMaxWorkers({int cap = 8})`: one worker per processor, minus two (ADR-040).
+- `DwiMetrics.p50CallTime` and `DwiMetrics.p99CallTime`, nearest-rank over the last 1024 calls (ADR-041).
+- `computeParallelCancellable` in `dwi_flutter`: bounded batch that cancels unfinished calls on failure (ADR-042).
+
+### Versions
+
+- All eight packages are version-aligned at 1.4.0. Internal dependency lower bounds are `^1.4.0`.
+
 ## [1.3.1]
 
 - `dwi` and `dwi_web` document Wasm host builds, HTTP header requirements, and web task payload limits.

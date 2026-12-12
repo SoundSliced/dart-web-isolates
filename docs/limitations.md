@@ -385,6 +385,15 @@ a documented DWI-4 gap in `Dwi.run`, closed only by the explicit fresh API.
     Browser evidence: all sixteen host/worker/engine cells pass
     (2026-11-13, `audit/evidence/dispatch-control-acceptance-2026-11-13T140346.json`).
 
+## v1.4 limitations (native admission, ADR-038)
+
+- A native call that is cancelled with `DwiConfig.cancelGracePeriod` keeps its slot until
+  its isolate is killed. A cancelled task that ignores its token can hold one slot for the
+  whole grace period.
+- `maxWorkers` limits concurrent isolates per `Dwi` backend. Dedicated `DwiWorker` handles
+  are separate isolates and do not count against it.
+- `Dwi.recommendedMaxWorkers` reports the processor count, not free memory or thermal state.
+
 ## Research debt (unresolved, tracked)
 
 - Generated-registry tree shaking for every library shape (the tested shapes

@@ -1545,6 +1545,104 @@ and worker compilation in each measured browser; actual worker realm and
 independent task state; clean builds, cache invalidation and cleanup. Prototype
 identity or worker-only compilation cannot satisfy that gate.
 
+## ADR-042 — Cancellable batch helper `computeParallelCancellable` (1.4.0)
+
+**Context.** `computeParallelBounded` cannot cancel calls in flight when one fails, because
+plain futures have no cancel. `DwiCancellableTask` (ADR-027) does.
+
+**Decisions.**
+1. `dwi_flutter` adds `computeParallelCancellable<I, O>(DwiCancellableTask<O> Function(I), List<I>, {int concurrency = 4})`.
+   Admission, ordering and the empty and `concurrency < 1` rules match `computeParallelBounded`.
+2. On the first failure, admission stops and every admitted, unfinished handle is cancelled.
+   The first error is rethrown.
+3. The existing `computeParallel` and `computeParallelBounded` are unchanged.
+
+**Consequences.** Verified by `packages/dwi_flutter/test/compute_parallel_cancellable_test.dart`.
+
+## ADR-041 — Latency percentiles in `DwiMetrics` (1.4.0)
+
+**Context.** `DwiMetrics` reports totals and the maximum call duration only.
+
+**Decisions.**
+1. `DwiMetrics` gains optional `p50CallTime` and `p99CallTime` (`Duration?`). They are null
+   until a call settles with metrics enabled.
+2. Percentiles use the nearest-rank method over the most recent 1024 settled `Dwi.run` calls.
+3. The sample ring is allocated lazily, on the first settled call with `DwiConfig.metrics`
+   on. With metrics off, nothing is allocated and nothing is recorded.
+4. The counted calls are the same as before (ADR-026 G1). Existing fields are unchanged.
+
+**Consequences.** Percentiles cover a sliding window, not the whole run. Verified by
+`packages/dwi/test/latency_percentiles_test.dart` and `metrics_off_test.dart`.
+
+## ADR-040 — Suggested worker count (1.4.0)
+
+**Context.** Choosing `DwiConfig.maxWorkers` by hand is guesswork. The default stays 4.
+
+**Decisions.**
+1. `Dwi.recommendedMaxWorkers({int cap = 8})` returns `processors - 2`, clamped to
+   `1..cap`. `cap < 1` throws `ArgumentError`.
+2. Processor count: `Platform.numberOfProcessors` on native; `navigator.hardwareConcurrency`
+   on the web, with 4 when the browser reports none. Both live in `packages/dwi/lib/src/`
+   behind a conditional import.
+3. It lives on `Dwi`, not `DwiConfig`, so `dwi_core` stays free of platform code.
+4. `DwiConfig` defaults are unchanged. Applications opt in.
+
+**Consequences.** The result depends on the machine, so tests check bounds only. Verified by
+`packages/dwi/test/recommended_workers_test.dart`.
+
+## ADR-039 — Native results return through `Isolate.exit` (1.4.0)
+
+**Context.** Each native call runs in its own isolate, used once. The task result was
+returned with `SendPort.send`, which copies it.
+
+**Decisions.**
+1. `_isolateMain` returns the final `[true, value]` or `[false, …]` message with
+   `Isolate.exit(reply, message)` instead of `reply.send`. The control-port handshake is
+   unchanged.
+2. Persistent isolates (`NativeWorkerHandle`, ADR-013) are not affected: they never exit
+   after one call.
+3. Failures still arrive as typed `DwiRemoteException` values.
+
+**Measurement.** `Isolate.exit` versus `send` for a 64 MB `Uint8List`, 7 runs each, Dart 3.14.0
+on macOS arm64 (`dart run` script, outside the repository):
+
+| Return path | Median | Min | Max |
+| --- | --- | --- | --- |
+| `send` (before) | 72.2 ms | 67.3 ms | 137.5 ms |
+| `Isolate.exit` (after) | 59.2 ms | 58.6 ms | 111.9 ms |
+
+The saving is about 13 ms (about 18%) for this size. Most of the time is allocating and
+filling the buffer, which both paths pay. The gain grows with result size only as far as
+the copy costs.
+
+**Consequences.** Verified by `packages/dwi_native/test/native_admission_test.dart`
+(large result, 32 MB).
+
+## ADR-038 — Bounded native admission (1.4.0)
+
+**Context.** `Dwi.run` on native started one isolate per call and ignored `maxWorkers`,
+`maxQueuedTasks` and `queueTimeout`. A thousand calls meant a thousand isolates. The web
+pool already enforced these limits.
+
+**Decisions.**
+1. A native call takes one of `maxWorkers` slots before its isolate spawns. The slot is
+   held while the isolate is spawning or running.
+2. Waiting is first come first served, in a `ListQueue`. Once `maxQueuedTasks` calls
+   wait, a new call fails with `DwiUnsupportedException`, the same text as web.
+3. A call that waits longer than `queueTimeout` fails with `DwiTimeoutException`. The
+   task timeout (`taskTimeout`) starts only after the slot is granted.
+4. A queued call that is cancelled leaves the queue and never starts an isolate. Closing
+   the backend fails every queued call.
+5. A slot is released when the call's isolate ends. Without a cancel grace period that is
+   at once. With `cancelGracePeriod`, a cancelled isolate keeps its slot until it is killed,
+   so the isolate count stays within `maxWorkers`.
+6. `poolState().queued` reports the waiting calls. Dedicated `DwiWorker` handles do not
+   use these slots (they are separate isolates, ADR-013).
+
+**Consequences.** A behaviour change for native code that relied on unbounded parallelism:
+at most `maxWorkers` (default 4) calls now run at once. Raise `DwiConfig.maxWorkers` to
+keep the previous fan-out. Verified by `packages/dwi_native/test/native_admission_test.dart`.
+
 ## ADR-037 — Generated worker artifact defaults (proposed for 1.3.0)
 
 **Context.** A web build's worker path and backend (`DwiConfig.workerScript`,

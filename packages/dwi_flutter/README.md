@@ -94,3 +94,17 @@ final squares = await computeParallelBounded(
 
 `computeParallel` keeps its eager behaviour: it submits every input at once
 (ADR-025). Use `computeParallelBounded` for large batches (ADR-034).
+
+## Cancellable batches
+
+`computeParallelCancellable` takes a function that returns a cancellable handle,
+such as `Dwi.runCancellable`. When one call fails, it cancels every unfinished
+call and rethrows the first error (ADR-042).
+
+```dart
+final squares = await computeParallelCancellable(
+  (int n) => Dwi.runCancellable<int>('square', n),
+  List<int>.generate(1000, (i) => i),
+  concurrency: 8,
+);
+```

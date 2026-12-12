@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.0
+
+- Version aligned with the 1.4.0 release; no API change in this package.
+
 ## 1.3.1
 
 - Report cyclic raw web payloads as `DwiSerializationException` with the offending path.

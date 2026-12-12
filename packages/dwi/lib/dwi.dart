@@ -7,12 +7,16 @@
 library;
 
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:dwi_core/dwi_core.dart';
 
 import 'src/backend_native.dart'
     if (dart.library.js_interop) 'src/backend_web.dart'
     as impl;
+import 'src/processor_count_web.dart'
+    if (dart.library.io) 'src/processor_count_native.dart'
+    as cores;
 import 'src/worker_scope.dart';
 
 export 'package:dwi_annotations/dwi_annotations.dart' show DwiTask;
@@ -283,6 +287,12 @@ abstract final class Dwi {
   static Duration _maxCallTime = Duration.zero;
   static int _transferableBytes = 0;
 
+  /// Ring buffer of the last [_latencyWindow] call durations, in microseconds.
+  /// Allocated on the first settled call with metrics enabled (ADR-041).
+  static const int _latencyWindow = 1024;
+  static Int64List? _latencyMicros;
+  static int _latencyCount = 0;
+
   static void _settleCall(Stopwatch? watch, {required bool failed}) {
     if (watch == null) return;
     watch.stop();
@@ -294,19 +304,54 @@ abstract final class Dwi {
     }
     _totalCallTime += elapsed;
     if (elapsed > _maxCallTime) _maxCallTime = elapsed;
+    final window = _latencyMicros ??= Int64List(_latencyWindow);
+    window[_latencyCount % _latencyWindow] = elapsed.inMicroseconds;
+    _latencyCount++;
+  }
+
+  /// Nearest-rank percentile of the sorted [samples]; `null` when empty.
+  static Duration? _percentile(Int64List samples, int percent) {
+    if (samples.isEmpty) return null;
+    final rank = (samples.length * percent + 99) ~/ 100;
+    return Duration(microseconds: samples[rank - 1]);
+  }
+
+  /// Sorted copy of the recorded durations, for percentile lookups.
+  static Int64List _sortedLatencies() {
+    final count = _latencyCount < _latencyWindow
+        ? _latencyCount
+        : _latencyWindow;
+    if (count == 0) return Int64List(0);
+    return Int64List.fromList(_latencyMicros!.sublist(0, count))..sort();
   }
 
   /// Snapshot of call metrics (ADR-026 G1). Cumulative from the first call made
   /// with `DwiConfig(metrics: true)`; all zero before that. See [DwiMetrics]
   /// for what is and is not counted.
-  static DwiMetrics metrics() => DwiMetrics(
-    callsStarted: _callsStarted,
-    callsCompleted: _callsCompleted,
-    callsFailed: _callsFailed,
-    totalCallTime: _totalCallTime,
-    maxCallTime: _maxCallTime,
-    transferableBytes: _transferableBytes,
-  );
+  static DwiMetrics metrics() {
+    final sorted = _sortedLatencies();
+    return DwiMetrics(
+      callsStarted: _callsStarted,
+      callsCompleted: _callsCompleted,
+      callsFailed: _callsFailed,
+      totalCallTime: _totalCallTime,
+      maxCallTime: _maxCallTime,
+      transferableBytes: _transferableBytes,
+      p50CallTime: _percentile(sorted, 50),
+      p99CallTime: _percentile(sorted, 99),
+    );
+  }
+
+  /// A suggested `DwiConfig.maxWorkers` for this device (ADR-040): one worker
+  /// per logical processor, minus two for the UI and the system. The result is
+  /// at least 1 and at most [cap]. Browsers that do not report their processor
+  /// count are assumed to have 4.
+  static int recommendedMaxWorkers({int cap = 8}) {
+    if (cap < 1) throw ArgumentError.value(cap, 'cap', 'must be at least 1');
+    final suggested = cores.processorCount() - 2;
+    if (suggested < 1) return 1;
+    return suggested > cap ? cap : suggested;
+  }
 
   /// Creates a named host port (ADR-032).
   ///

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:isolate';
 import 'dart:typed_data';
 
@@ -20,6 +21,19 @@ class _NativeState {
   /// (ADR-027).
   SendPort? control;
   bool cancelled = false;
+
+  /// Whether this call holds one of the backend's `maxWorkers` slots.
+  bool admitted = false;
+
+  /// The queue entry while this call waits for a slot, otherwise `null`.
+  _NativeWaiter? waiter;
+}
+
+/// A call waiting for a worker slot (ADR-038). Completed with `null` when it
+/// is admitted, or with an error when it times out, is cancelled or the
+/// backend closes.
+class _NativeWaiter {
+  final Completer<void> completer = Completer<void>();
 }
 
 /// Message passed to a task isolate.
@@ -48,11 +62,13 @@ void _isolateMain(_IsolateJob job) {
   ).then(
     (value) {
       control.close();
-      job.reply.send(<Object?>[true, _encodeForIsolate(value)]);
+      // The isolate is single-use, so its result moves to the caller without
+      // a copy (ADR-039).
+      Isolate.exit(job.reply, <Object?>[true, _encodeForIsolate(value)]);
     },
     onError: (Object error, StackTrace stack) {
       control.close();
-      job.reply.send(<Object?>[
+      Isolate.exit(job.reply, <Object?>[
         false,
         error.toString(),
         error.runtimeType.toString(),
@@ -101,6 +117,12 @@ class NativeBackend implements DwiBackend, DwiPoolInspector {
   final Set<NativeWorkerHandle> _handles = <NativeWorkerHandle>{};
   bool _closed = false;
 
+  /// Calls waiting for a slot, first come first served (ADR-038).
+  final ListQueue<_NativeWaiter> _waiters = ListQueue<_NativeWaiter>();
+
+  /// Slots in use: isolates being spawned or running, not yet released.
+  int _admitted = 0;
+
   @override
   Future<void> configure(DwiConfig config) async {
     _config = config.validated();
@@ -123,13 +145,14 @@ class NativeBackend implements DwiBackend, DwiPoolInspector {
     final handle = state.handle;
     final task = state.task;
     ReceivePort? port;
-    _running.add(state);
-    _workerIds[state] = _nextWorkerId++;
     try {
       if (_closed) {
         throw const DwiUnsupportedException('backend is closed');
       }
       final implementation = registry.lookup(task);
+      await _admit(state);
+      _running.add(state);
+      _workerIds[state] = _nextWorkerId++;
 
       port = ReceivePort();
       state.port = port;
@@ -185,7 +208,7 @@ class NativeBackend implements DwiBackend, DwiPoolInspector {
         if (_config.cancelGracePeriod == null) {
           isolate.kill(priority: Isolate.immediate);
         } else {
-          _killAfterGrace(isolate, port);
+          _killAfterGrace(isolate, port, state);
         }
         throw DwiCancelledException('task "$task" was cancelled');
       }
@@ -215,6 +238,12 @@ class NativeBackend implements DwiBackend, DwiPoolInspector {
         );
       }
     } finally {
+      // A cancelled call with a grace period keeps its slot until its isolate
+      // is killed (see _killAfterGrace), so the isolate count stays bounded.
+      final keepSlot =
+          state.cancelled &&
+          _config.cancelGracePeriod != null &&
+          state.isolate != null;
       _running.remove(state);
       _workerIds.remove(state);
       state.isolate = null;
@@ -226,6 +255,60 @@ class NativeBackend implements DwiBackend, DwiPoolInspector {
         state.port = null;
         port?.close();
       }
+      if (!keepSlot) _release(state);
+    }
+  }
+
+  /// Waits for a slot when `maxWorkers` calls are already running (ADR-038).
+  ///
+  /// Admission is first come first served. A full queue fails at once, and a
+  /// wait longer than `queueTimeout` fails with `DwiTimeoutException`. The
+  /// task timeout starts only after this returns.
+  Future<void> _admit(_NativeState state) async {
+    if (_waiters.isEmpty && _admitted < _config.maxWorkers) {
+      _admitted++;
+      state.admitted = true;
+      return;
+    }
+    if (_waiters.length >= _config.maxQueuedTasks) {
+      throw DwiUnsupportedException(
+        'task queue is full (${_config.maxQueuedTasks} waiting)',
+      );
+    }
+    final waiter = _NativeWaiter();
+    state.waiter = waiter;
+    _waiters.add(waiter);
+    // Grant and timeout both complete the waiter synchronously, and the
+    // timer checks `isCompleted`, so a slot is never granted to a timed-out
+    // waiter.
+    final timer = Timer(_config.queueTimeout, () {
+      if (waiter.completer.isCompleted) return;
+      _waiters.remove(waiter);
+      waiter.completer.completeError(
+        DwiTimeoutException(
+          'task "${state.task}" waited more than '
+          '${_config.queueTimeout.inMilliseconds} ms in the queue',
+        ),
+      );
+    });
+    try {
+      await waiter.completer.future;
+    } finally {
+      timer.cancel();
+      state.waiter = null;
+    }
+    state.admitted = true;
+  }
+
+  /// Gives back the slot of [state] and admits the next waiter (ADR-038).
+  void _release(_NativeState state) {
+    if (!state.admitted) return;
+    state.admitted = false;
+    _admitted--;
+    while (_waiters.isNotEmpty && _admitted < _config.maxWorkers) {
+      final waiter = _waiters.removeFirst();
+      _admitted++;
+      waiter.completer.complete();
     }
   }
 
@@ -239,6 +322,13 @@ class NativeBackend implements DwiBackend, DwiPoolInspector {
     state.cancelled = true;
     final error = DwiCancelledException('task "${state.task}" was cancelled');
     state.handle.completeError(error);
+    final waiter = state.waiter;
+    if (waiter != null) {
+      // Still queued: leave the queue and never start the isolate.
+      _waiters.remove(waiter);
+      if (!waiter.completer.isCompleted) waiter.completer.completeError(error);
+      return true;
+    }
     final reply = state.reply;
     if (reply != null && !reply.isCompleted) reply.completeError(error);
     final isolate = state.isolate;
@@ -252,19 +342,20 @@ class NativeBackend implements DwiBackend, DwiPoolInspector {
     // ignores the kill. Before the control port arrives, the listener sends
     // the signal as soon as it does.
     state.control?.send(null);
-    _killAfterGrace(isolate, state.port);
+    _killAfterGrace(isolate, state.port, state);
     return true;
   }
 
-  void _killAfterGrace(Isolate isolate, [ReceivePort? port]) {
+  void _killAfterGrace(Isolate isolate, ReceivePort? port, _NativeState state) {
     Timer(_config.cancelGracePeriod!, () {
       isolate.kill(priority: Isolate.immediate);
       port?.close();
+      _release(state);
     });
   }
 
-  /// Each running call is one isolate; there is no queue on this path, so
-  /// `queued` is always 0 (ADR-026 G2).
+  /// Each running call is one isolate; calls beyond `maxWorkers` wait in a
+  /// queue and are reported as `queued` (ADR-026 G2, ADR-038).
   @override
   DwiPoolState poolState() {
     final workers = <DwiPoolWorker>[
@@ -273,7 +364,7 @@ class NativeBackend implements DwiBackend, DwiPoolInspector {
     ]..sort((a, b) => a.id.compareTo(b.id));
     return DwiPoolState(
       maxWorkers: _config.maxWorkers,
-      queued: 0,
+      queued: _waiters.length,
       workers: workers,
     );
   }
@@ -308,6 +399,15 @@ class NativeBackend implements DwiBackend, DwiPoolInspector {
   @override
   Future<void> close() async {
     _closed = true;
+    final waiting = List<_NativeWaiter>.of(_waiters);
+    _waiters.clear();
+    for (final waiter in waiting) {
+      if (!waiter.completer.isCompleted) {
+        waiter.completer.completeError(
+          const DwiUnsupportedException('backend is closed'),
+        );
+      }
+    }
     // Dedicated handles are owned by this backend (ADR-013 decision 9).
     final handles = List<NativeWorkerHandle>.of(_handles);
     _handles.clear();
