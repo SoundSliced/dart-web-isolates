@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:dwi/dwi.dart' show DwiCancellableTask;
+
 /// Runs [task] once for every element of [inputs] and completes with the
 /// results in input order (ADR-025).
 ///
@@ -77,6 +79,74 @@ Future<List<O>> computeParallelBounded<I, O>(
           if (!failed) {
             failed = true;
             completer.completeError(error, stack);
+          }
+        },
+      );
+    }
+    settle();
+  }
+
+  admit();
+  return completer.future;
+}
+
+/// Runs [start] once for every element of [inputs] with at most [concurrency]
+/// calls in flight, and completes with the results in input order (ADR-042).
+///
+/// [start] returns the cancellable handle of one call, for example
+/// `(x) => Dwi.runCancellable<int>('task', x)`. When one call fails, no new
+/// calls start, every unfinished call is cancelled, and the first error is
+/// rethrown. Unlike [computeParallelBounded], the calls in flight do not keep
+/// running after the failure.
+///
+/// Throws [ArgumentError] synchronously when [concurrency] is less than 1.
+Future<List<O>> computeParallelCancellable<I, O>(
+  DwiCancellableTask<O> Function(I input) start,
+  List<I> inputs, {
+  int concurrency = 4,
+}) {
+  if (concurrency < 1) {
+    throw ArgumentError.value(concurrency, 'concurrency', 'must be at least 1');
+  }
+  if (inputs.isEmpty) return Future<List<O>>.value(<O>[]);
+
+  final results = List<O?>.filled(inputs.length, null);
+  final handles = <DwiCancellableTask<O>>[];
+  final completer = Completer<List<O>>();
+  var next = 0;
+  var inFlight = 0;
+  var failed = false;
+
+  void settle() {
+    if (completer.isCompleted || failed) return;
+    if (next == inputs.length && inFlight == 0) {
+      completer.complete(results.cast<O>());
+    }
+  }
+
+  void admit() {
+    while (!failed && inFlight < concurrency && next < inputs.length) {
+      final index = next++;
+      inFlight++;
+      Future<O>.sync(() {
+        final handle = start(inputs[index]);
+        handles.add(handle);
+        return handle.result;
+      }).then(
+        (value) {
+          results[index] = value;
+          inFlight--;
+          admit();
+          settle();
+        },
+        onError: (Object error, StackTrace stack) {
+          inFlight--;
+          if (!failed) {
+            failed = true;
+            completer.completeError(error, stack);
+            for (final handle in handles) {
+              if (!handle.isDone) unawaited(handle.cancel());
+            }
           }
         },
       );

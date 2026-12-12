@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.0
+
+- `Dwi.recommendedMaxWorkers` (ADR-040). `DwiMetrics` percentiles are filled by `Dwi.metrics()` (ADR-041).
+- Native `Dwi.run` admission follows `maxWorkers` and the queue settings (ADR-038).
+
 ## 1.3.1
 
 - Document Dart and Flutter Wasm hosts, HTTP header requirements, and web task payload limits.

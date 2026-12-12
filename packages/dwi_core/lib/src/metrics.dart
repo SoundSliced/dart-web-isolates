@@ -12,6 +12,8 @@ final class DwiMetrics {
     required this.totalCallTime,
     required this.maxCallTime,
     required this.transferableBytes,
+    this.p50CallTime,
+    this.p99CallTime,
   });
 
   /// Calls that reached `Dwi.run` while metrics were enabled.
@@ -35,6 +37,14 @@ final class DwiMetrics {
   /// because their size is not known without serialising them.
   final int transferableBytes;
 
+  /// Median (nearest-rank) call duration over the most recent 1024 settled
+  /// calls, or `null` when no call has settled with metrics enabled.
+  final Duration? p50CallTime;
+
+  /// 99th percentile (nearest-rank) call duration over the most recent 1024
+  /// settled calls, or `null` when no call has settled with metrics enabled.
+  final Duration? p99CallTime;
+
   /// Calls started and not yet settled.
   int get callsRunning => callsStarted - callsCompleted - callsFailed;
 
@@ -42,7 +52,8 @@ final class DwiMetrics {
   String toString() =>
       'DwiMetrics(started: $callsStarted, completed: $callsCompleted, '
       'failed: $callsFailed, totalCallTime: $totalCallTime, '
-      'maxCallTime: $maxCallTime, transferableBytes: $transferableBytes)';
+      'maxCallTime: $maxCallTime, transferableBytes: $transferableBytes, '
+      'p50CallTime: $p50CallTime, p99CallTime: $p99CallTime)';
 }
 
 /// One worker in a [DwiPoolState] snapshot.

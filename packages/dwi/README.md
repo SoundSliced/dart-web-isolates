@@ -135,9 +135,12 @@ The full program is linked at the end of this section.
 
 ### Pool configuration
 
-Configure the pool before the first call. `maxWorkers` bounds concurrency,
-`metrics` enables `Dwi.metrics()`, and `cancelGracePeriod` sets how long a
-running task may stop after a cancel request.
+Configure the pool before the first call. `maxWorkers` bounds concurrency on
+both web and native (ADR-038): calls beyond it wait in a queue bounded by
+`maxQueuedTasks` and `queueTimeout`. `metrics` enables `Dwi.metrics()`, which
+includes `p50CallTime` and `p99CallTime` (ADR-041). `cancelGracePeriod` sets how
+long a running task may stop after a cancel request. To pick a starting value,
+call `Dwi.recommendedMaxWorkers()` (ADR-040).
 
 ```dart
 await Dwi.configure(

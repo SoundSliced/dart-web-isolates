@@ -9,7 +9,11 @@ Dart web applications have no `dart:isolate`. `Isolate.run`, `Isolate.spawn`,
 DWI investigates closing that gap with browser Web Workers, a versioned message
 protocol, and — where it is honest to do so — an isolate-shaped API.
 
-> **Current package series: 1.3.x.** Release 0.11.0 (2026-11-15) added
+> **Current package series: 1.4.x.** Release 1.4.0 bounds native concurrency
+> (`maxWorkers`, ADR-038), returns native results with `Isolate.exit` (ADR-039),
+> adds `Dwi.recommendedMaxWorkers` (ADR-040), latency percentiles in
+> `DwiMetrics` (ADR-041) and `computeParallelCancellable` (ADR-042).
+> Release 1.3.x before it. Release 0.11.0 (2026-11-15) added
 > several positional parameters (ADR-029) and
 > function references without an annotation (ADR-030). The release before that,
 > 0.10.0 (2026-11-14), adds registered static functions (`DwiFunctions`, ADR-020), generated payload
@@ -47,7 +51,7 @@ Chrome-only: see [`docs/browser-matrix.md`](docs/browser-matrix.md).
 
 ## Packages
 
-The package manifests in this repository use the **1.3.x** series.
+The package manifests in this repository use the **1.4.x** series.
 
 | Package | What it does | Status |
 | --- | --- | --- |
